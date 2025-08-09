@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="UTF-8">
+    <title>ESP32 + Keyboard Shooter with Levels & Enemy Fire</title>
+    <style>
+        body {
+            background: black;
+            margin: 0;
+            overflow: hidden;
+            color: white;
+            font-family: sans-serif;
+        }
+
+        #connectBtn {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            padding: 8px 12px;
+            font-size: 16px;
+            z-index: 2;
+        }
+
+        canvas {
+            display: block;
+        }
+    </style>
+</head>
+
+<body>
+    <button id="connectBtn">Connect ESP32</button>
+    <canvas id="game"></canvas>
+
+    <script>
+        const canvas = document.getElementById("game");
+        const ctx = canvas.getContext("2d");
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+
+        let player = { x: canvas.width / 2, y: canvas.height / 2, size: 20, speed: 5 };
+        let bullets = [];
+        let enemyBullets = [];
+        let enemies = [];
+        let score = 0;
+        let highScore = localStorage.getItem("highScore") || 0;
+
+        // Joystick & button
+        let joyX = 0, joyY = 0, buttonPressed = false;
+        let fireCooldown = 0;
+
+        // Level system
+        let level = 1;
+        let enemiesToSpawn = 5;
+        let enemiesSpawned = 0;
+        let spawnInterval = 1500;
+        let enemySpeed = 2;
+        let levelMessageTimer = 0;
+        let gamePaused = false;
+        let spawnTimer;
+
+        // Game state
+        let gameOver = false;
+
+        function spawnEnemy() {
+            if (gamePaused || gameOver) return;
+            if (enemies.length > 15) return;
+            if (enemiesSpawned < enemiesToSpawn) {
+                enemies.push({
+                    x: Math.random() * (canvas.width - 40) + 20,
+                    y: -20,
+                    size: 20,
+                    speed: enemySpeed + Math.random(),
+                    shootCooldown: Math.random() * 100
+                });
+                enemiesSpawned++;
+            }
+        }
+
+        function nextLevel() {
+            level++;
+            enemiesToSpawn = 5 + level * 2;
+            enemiesSpawned = 0;
+
+            if (level === 2) {
+                spawnInterval = 1000;
+            } else if (level > 2) {
+                spawnInterval = Math.max(300, spawnInterval - 100);
+            }
+
+            enemySpeed += 0.3;
+            levelMessageTimer = 120;
+            gamePaused = true;
+            bullets = [];
+            enemyBullets = [];
+            enemies = [];
+
+            clearInterval(spawnTimer);
+            spawnTimer = setInterval(spawnEnemy, spawnInterval);
+
+            setTimeout(() => {
+                gamePaused = false;
+            }, 2000);
+        }
+
+        function startSpawning() {
+            clearInterval(spawnTimer);
+            spawnTimer = setInterval(spawnEnemy, spawnInterval);
+        }
+
+        function gameLoop() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            if (!gameOver) {
+                // Movement
+                let dx = Math.abs(joyX) > 200 ? joyX / 2000 : 0;
+                let dy = Math.abs(joyY) > 200 ? joyY / 2000 : 0;
+                player.x += dx * player.speed;
+                player.y += dy * player.speed;
+
+                if (keys["ArrowLeft"] || keys["a"]) player.x -= player.speed;
+                if (keys["ArrowRight"] || keys["d"]) player.x += player.speed;
+                if (keys["ArrowUp"] || keys["w"]) player.y -= player.speed;
+                if (keys["ArrowDown"] || keys["s"]) player.y += player.speed;
+
+                player.x = Math.max(player.size, Math.min(canvas.width - player.size, player.x));
+                player.y = Math.max(player.size, Math.min(canvas.height - player.size, player.y));
+
+                // Auto fire
+                if (fireCooldown > 0) fireCooldown--;
+                if ((buttonPressed || keys[" "]) && !gamePaused) {
+                    if (fireCooldown <= 0) {
+                        bullets.push({ x: player.x, y: player.y - player.size, speed: 8 });
+                        fireCooldown = 10;
+                    }
+                }
+
+                // Draw player
+                ctx.fillStyle = "cyan";
+                ctx.beginPath();
+                ctx.arc(player.x, player.y, player.size, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Bullets
+                ctx.fillStyle = "yellow";
+                bullets.forEach((b, i) => {
+                    b.y -= b.speed;
+                    ctx.beginPath();
+                    ctx.arc(b.x, b.y, 5, 0, Math.PI * 2);
+                    ctx.fill();
+                    if (b.y < 0) bullets.splice(i, 1);
+                });
+
+                // Enemy bullets
+                ctx.fillStyle = "orange";
+                enemyBullets.forEach((eb, i) => {
+                    eb.y += eb.speed;
+                    ctx.beginPath();
+                    ctx.arc(eb.x, eb.y, 5, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    if (Math.hypot(eb.x - player.x, eb.y - player.y) < player.size + 5) {
+                        triggerGameOver();
+                    }
+
+                    if (eb.y > canvas.height) enemyBullets.splice(i, 1);
+                });
+
+                // Enemies
+                ctx.fillStyle = "red";
+                enemies.forEach((e, i) => {
+                    e.y += e.speed;
+                    ctx.beginPath();
+                    ctx.arc(e.x, e.y, e.size, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    if (Math.hypot(e.x - player.x, e.y - player.y) < e.size + player.size) {
+                        triggerGameOver();
+                    }
+
+                    if (level >= 3) {
+                        e.shootCooldown--;
+                        if (e.shootCooldown <= 0) {
+                            enemyBullets.push({
+                                x: e.x,
+                                y: e.y + e.size,
+                                speed: 3 + level * 0.3
+                            });
+                            e.shootCooldown = 100 - level * 5;
+                            if (e.shootCooldown < 20) e.shootCooldown = 20;
+                        }
+                    }
+
+                    bullets.forEach((b, bi) => {
+                        if (Math.hypot(e.x - b.x, e.y - b.y) < e.size + 5) {
+                            enemies.splice(i, 1);
+                            bullets.splice(bi, 1);
+                            score++;
+                            if (score > highScore) {
+                                highScore = score;
+                                localStorage.setItem("highScore", highScore);
+                            }
+                        }
+                    });
+
+                    if (e.y > canvas.height) enemies.splice(i, 1);
+                });
+
+                if (!gamePaused && enemies.length === 0 && enemiesSpawned >= enemiesToSpawn) {
+                    nextLevel();
+                }
+
+                // HUD
+                ctx.fillStyle = "white";
+                ctx.font = "20px sans-serif";
+                let hudX = canvas.width - 200;
+                ctx.fillText(`Score: ${score}`, hudX, 30);
+                ctx.fillText(`High Score: ${highScore}`, hudX, 60);
+                ctx.fillText(`Level: ${level}`, hudX, 90);
+
+                if (levelMessageTimer > 0) {
+                    ctx.font = "40px sans-serif";
+                    ctx.fillStyle = "yellow";
+                    const text = `LEVEL ${level}`;
+                    const textWidth = ctx.measureText(text).width;
+                    ctx.fillText(text, (canvas.width - textWidth) / 2, canvas.height / 2);
+                    levelMessageTimer--;
+                }
+            } else {
+                // Game Over Screen
+                ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                ctx.fillStyle = "red";
+                ctx.font = "60px sans-serif";
+                const overText = "GAME OVER";
+                ctx.fillText(overText, (canvas.width - ctx.measureText(overText).width) / 2, canvas.height / 2 - 60);
+
+                ctx.fillStyle = "white";
+                ctx.font = "30px sans-serif";
+                ctx.fillText(`Final Score: ${score}`, canvas.width / 2 - 100, canvas.height / 2);
+                ctx.fillText(`Press Space or Button to Restart`, canvas.width / 2 - 200, canvas.height / 2 + 60);
+
+                if ((buttonPressed || keys[" "])) {
+                    resetGame();
+                }
+            }
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        function triggerGameOver() {
+            gameOver = true;
+            clearInterval(spawnTimer);
+        }
+
+        function resetGame() {
+            score = 0;
+            level = 1;
+            enemiesToSpawn = 5;
+            enemiesSpawned = 0;
+            spawnInterval = 1500;
+            enemySpeed = 2;
+            bullets = [];
+            enemyBullets = [];
+            enemies = [];
+            player.x = canvas.width / 2;
+            player.y = canvas.height / 2;
+            gameOver = false;
+            startSpawning();
+        }
+
+        // Keyboard input
+        let keys = {};
+        window.addEventListener("keydown", e => {
+            if ([" ", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "w", "a", "s", "d"].includes(e.key)) {
+                e.preventDefault();
+            }
+            keys[e.key] = true;
+        });
+        window.addEventListener("keyup", e => keys[e.key] = false);
+
+        window.addEventListener("load", () => window.focus());
+
+        // Serial connection
+        document.getElementById("connectBtn").addEventListener("click", async () => {
+            try {
+                const port = await navigator.serial.requestPort();
+                await port.open({ baudRate: 115200 });
+                const decoder = new TextDecoderStream();
+                port.readable.pipeTo(decoder.writable);
+                const reader = decoder.readable.getReader();
+                console.log("Serial connected");
+
+                (async function readLoop() {
+                    while (true) {
+                        const { value, done } = await reader.read();
+                        if (done) break;
+                        if (value) parseSerial(value);
+                    }
+                })();
+            } catch (err) {
+                console.error("Serial connection error:", err);
+            }
+        });
+
+        function parseSerial(line) {
+            const parts = line.trim().split(",");
+            if (parts.length === 3) {
+                joyX = parseInt(parts[0].split(":")[1]) - 2048;
+                joyY = parseInt(parts[1].split(":")[1]) - 2048;
+                buttonPressed = parseInt(parts[2].split(":")[1]) === 1;
+            }
+        }
+
+        startSpawning();
+        gameLoop();
+    </script>
+</body>
+
+</html>
